@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gyroscope Cube Controller (Fixed)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.4.7/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      color: white;
+      height: 100vh;
+      overflow: hidden;
+      padding: 20px;
+    }
+    .container {
+      width: 100%;
+      max-width: 500px;
+      background: rgba(255, 255, 255, 0.1);
+      padding: 20px;
+      border-radius: 20px;
+      backdrop-filter: blur(10px);
+    }
+    input, button {
+      width: 100%;
+      padding: 10px;
+      border-radius: 8px;
+      border: none;
+      font-size: 16px;
+      margin: 8px 0;
+    }
+    button {
+      background: white;
+      color: #667eea;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    #canvas-container {
+      width: 100%;
+      height: 400px;
+      margin-top: 15px;
+      background: #000;
+      border-radius: 10px;
+    }
+    .status { text-align:center; margin-top:10px; }
+    .toggle {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🎮 Gyroscope Cube Controller</h1>
+
+    <div>
+      <button onclick="setMode('controller')">Controller</button>
+      <button onclick="setMode('receiver')">Receiver</button>
+    </div>
+
+    <div id="controller-section">
+      <input id="word-key" placeholder="Enter word key (e.g. cube123)" />
+      <button onclick="connectController()">Connect</button>
+      <button id="sensor-btn" onclick="requestSensorPermission()" style="display:none;">Enable Sensors</button>
+      <button id="cal-btn" onclick="calibrate()" style="display:none;background:#ff6b6b;color:white;">Recalibrate</button>
+      <div class="toggle">
+        <span>Invert Axes</span>
+        <input type="checkbox" id="invert-toggle" />
+      </div>
+      <div class="status" id="status-text">Not Connected</div>
+    </div>
+
+    <div id="receiver-section" style="display:none;">
+      <input id="receiver-word" placeholder="Enter same word key" />
+      <button onclick="connectReceiver()">Start Listening</button>
+      <div class="status" id="recv-status">Waiting...</div>
+    </div>
+
+    <div id="canvas-container"></div>
+  </div>
+
+  <script>
+    let peer, connection, scene, camera, renderer, cube;
+    let currentMode = "controller";
+    let calibration = { alpha: 0, beta: 0, gamma: 0 };
+    let smoothed = { alpha: 0, beta: 0, gamma: 0 };
+    let smoothing = 0.1;
+    let baseBeta = 0;
+    let cubeScale = 1;
+
+    function setMode(mode) {
+      currentMode = mode;
+      document.getElementById("controller-section").style.display =
+        mode === "controller" ? "block" : "none";
+      document.getElementById("receiver-section").style.display =
+        mode === "receiver" ? "block" : "none";
+    }
+
+    // === CONTROLLER SIDE ===
+    function connectController() {
+      const key = document.getElementById("word-key").value.trim();
+      if (!key) return alert("Enter a key!");
+      peer = new Peer(key + "-ctrl");
+      peer.on("open", () => {
+        connection = peer.connect(key + "-recv");
+        connection.on("open", () => {
+          document.getElementById("status-text").textContent = "Connected!";
+          document.getElementById("sensor-btn").style.display = "block";
+        });
+        connection.on("error", (e) => alert("Connection error"));
+      });
+    }
+
+    function requestSensorPermission() {
+      if (
+        typeof DeviceOrientationEvent !== "undefined" &&
+        typeof DeviceOrientationEvent.requestPermission === "function"
+      ) {
+        DeviceOrientationEvent.requestPermission().then((res) => {
+          if (res === "granted") startTracking();
+          else alert("Permission denied");
+        });
+      } else startTracking();
+    }
+
+    function calibrate() {
+      window.addEventListener(
+        "deviceorientation",
+        (e) => {
+          calibration.alpha = e.alpha || 0;
+          calibration.beta = e.beta || 0;
+          calibration.gamma = e.gamma || 0;
+          baseBeta = calibration.beta;
+          alert("Calibrated!");
+        },
+        { once: true }
+      );
+    }
+
+    function startTracking() {
+      document.getElementById("sensor-btn").style.display = "none";
+      document.getElementById("cal-btn").style.display = "block";
+
+      window.addEventListener("deviceorientation", (e) => {
+        let inv = document.getElementById("invert-toggle").checked;
+        let alpha = ((e.alpha || 0) - calibration.alpha + 360) % 360;
+        let beta = (e.beta || 0) - calibration.beta;
+        let gamma = (e.gamma || 0) - calibration.gamma;
+
+        if (alpha > 180) alpha -= 360;
+        if (inv) gamma = -gamma;
+
+        smoothed.alpha += (alpha - smoothed.alpha) * smoothing;
+        smoothed.beta += (beta - smoothed.beta) * smoothing;
+        smoothed.gamma += (gamma - smoothed.gamma) * smoothing;
+
+        let deltaBeta = smoothed.beta - baseBeta;
+        cubeScale = 1 + Math.min(Math.max(deltaBeta / 45, -0.5), 1.5);
+
+        if (connection && connection.open) {
+          connection.send({
+            alpha: smoothed.alpha,
+            beta: smoothed.beta,
+            gamma: smoothed.gamma,
+            scale: cubeScale,
+          });
+        }
+      });
+    }
+
+    // === RECEIVER SIDE ===
+    function connectReceiver() {
+      const key = document.getElementById("receiver-word").value.trim();
+      if (!key) return alert("Enter a key!");
+      peer = new Peer(key + "-recv");
+
+      setupReceiverScene();
+
+      peer.on("connection", (conn) => {
+        connection = conn;
+        document.getElementById("recv-status").textContent = "Connected!";
+        conn.on("data", (data) => updateCube(data));
+      });
+    }
+
+    function setupReceiverScene() {
+      const container = document.getElementById("canvas-container");
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera(75, w / h, 0.1, 1000);
+      camera.position.z = 5;
+
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(w, h);
+      container.appendChild(renderer.domElement);
+
+      const geo = new THREE.BoxGeometry(2, 2, 2);
+      const mat = new THREE.MeshPhongMaterial({ color: 0x667eea });
+      cube = new THREE.Mesh(geo, mat);
+      scene.add(cube);
+
+      scene.add(new THREE.AmbientLight(0x404040));
+      const light = new THREE.DirectionalLight(0xffffff, 1);
+      light.position.set(1, 1, 1);
+      scene.add(light);
+
+      animate();
+    }
+
+    function updateCube(data) {
+      if (!cube) return;
+      cube.rotation.y = (data.alpha * Math.PI) / 180;
+      cube.rotation.x = (data.beta * Math.PI) / 180;
+      cube.rotation.z = (-data.gamma * Math.PI) / 180;
+      cube.scale.set(data.scale, data.scale, data.scale);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      if (renderer && scene && camera) renderer.render(scene, camera);
+    }
+  </script>
+</body>
+</html>
